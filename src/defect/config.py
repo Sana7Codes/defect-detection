@@ -35,7 +35,7 @@ def make_config(drive_root='/content/drive/MyDrive/defect_detection'):
 
         # ---------- training ----------
         'lr':              1e-4,
-        'epochs':          None,        # None = decided AFTER measuring time per epoch (Section 5)
+        'epochs':          None,        # None = decided AFTER measuring time per epoch 
         'minutes_per_run': 20,          # GPU time budget for ONE DRAEM-lite run (sets the epochs)
         'lr_milestones':   (0.8, 0.9),  # lr *= lr_gamma at 80% and 90% of training (DRAEM)
         'lr_gamma':        0.2,
