@@ -5,7 +5,6 @@ import os
 import shutil
 import subprocess
 import time
-from unicodedata import category
 import cv2
 import numpy as np
 
