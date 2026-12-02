@@ -5,11 +5,12 @@ import os
 import shutil
 import subprocess
 import time
+
 import cv2
 import numpy as np
 
 
-def prepare_category(mvtec_root,mvtec_drive, category):
+def prepare_category(mvtec_root, mvtec_drive, category):
     """Extract a MVTec category archive from Drive to local disk, if not already done."""
     target = os.path.join(mvtec_root, category)
     done_marker = os.path.join(target, '.extracted_ok')
