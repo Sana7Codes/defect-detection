@@ -1,19 +1,17 @@
-"""Networks (Section 3): building blocks, reconstruction network, discriminative U-Net, factory.
+"""The networks: building blocks, reconstruction network, U-Net and the function that builds them.
 
-All networks are written from scratch (no pretrained weights, no attention).
+Everything is written from scratch (no pretrained weights, no attention).
 """
 
 import torch
 import torch.nn as nn
 
 
-# ---------------------------------------------------------------------------
-# Building blocks shared by all networks
-# ---------------------------------------------------------------------------
+# Building blocks used by all the networks
 
 class ConvBlock(nn.Module):
-    """(Conv 3x3 -> BatchNorm -> ReLU) x 2. Keeps the spatial size (padding=1).
-    bias=False on the convolutions: BatchNorm has its own shift, a conv bias would be redundant."""
+    """(Conv 3x3 -> BatchNorm -> ReLU) x 2. The size stays the same (padding=1).
+    bias=False in the convs because BatchNorm already adds its own shift."""
     def __init__(self, in_ch, out_ch):
         super().__init__()
         self.block = nn.Sequential(
@@ -30,8 +28,8 @@ class ConvBlock(nn.Module):
 
 
 class UpBlock(nn.Module):
-    """Bilinear upsampling x2, then a ConvBlock.
-    Upsample + conv (instead of a transposed convolution) avoids checkerboard artifacts."""
+    """Bilinear upsampling x2 then a ConvBlock.
+    We use upsample + conv and not a transposed conv to avoid checkerboard artifacts."""
     def __init__(self, in_ch, out_ch):
         super().__init__()
         self.up = nn.Upsample(scale_factor=2, mode='bilinear', align_corners=False)
@@ -46,20 +44,18 @@ def count_params(model):
     return sum(p.numel() for p in model.parameters() if p.requires_grad)
 
 
-# ---------------------------------------------------------------------------
-# Reconstruction network (Network 1, also the baseline AE)
-# ---------------------------------------------------------------------------
+# Reconstruction network (network 1, also used as the baseline AE)
 
 class ReconstructionNet(nn.Module):
-    """Maps a (possibly corrupted) image to a defect-free reconstruction.
+    """Takes an image (maybe with a defect) and rebuilds it without the defect.
 
     256x256x3 -> [4 x (ConvBlock + MaxPool)] -> 16x16 x `bottleneck` -> [4 x UpBlock] -> 256x256x3
 
-    WHY no skip connections: with skips, the network could copy the input
-    (defect included) straight to the output. Forcing everything through the
-    16x16 bottleneck makes it keep only what it knows about NORMAL appearance.
+    No skip connections on purpose: with skips the network could just copy the input
+    (with the defect) to the output. Going through the 16x16 bottleneck forces it to
+    only keep what a normal image looks like.
 
-    The same class is used for the baseline autoencoder.
+    We use the same class for the baseline autoencoder.
     """
     def __init__(self, base=32, bottleneck=256):
         super().__init__()
@@ -68,7 +64,7 @@ class ReconstructionNet(nn.Module):
         self.enc2 = ConvBlock(b, 2 * b)        # 128 x 128
         self.enc3 = ConvBlock(2 * b, 4 * b)    #  64 x  64
         self.enc4 = ConvBlock(4 * b, 8 * b)    #  32 x  32
-        self.bott = ConvBlock(8 * b, bottleneck)  # 16 x 16  <- information bottleneck
+        self.bott = ConvBlock(8 * b, bottleneck)  # 16 x 16, the bottleneck
         self.pool = nn.MaxPool2d(2)
         self.dec4 = UpBlock(bottleneck, 8 * b)  #  32 x  32
         self.dec3 = UpBlock(8 * b, 4 * b)       #  64 x  64
@@ -85,29 +81,27 @@ class ReconstructionNet(nn.Module):
 
     def decode(self, z):
         x = self.dec1(self.dec2(self.dec3(self.dec4(z))))
-        # Sigmoid: images live in [0, 1], so the output is constrained to the same range.
+        # sigmoid so the output is between 0 and 1 like the images
         return torch.sigmoid(self.out(x))
 
     def forward(self, x):
         return self.decode(self.encode(x))
 
 
-# ---------------------------------------------------------------------------
-# Discriminative U-Net (Network 2)
-# ---------------------------------------------------------------------------
+# Discriminative U-Net (network 2)
 
 class DiscriminativeUNet(nn.Module):
-    """Predicts a pixel-wise defect mask from concat(input image, reconstruction).
+    """Predicts the defect mask from concat(input image, reconstruction).
 
     Input : 6 channels = image (3) + reconstruction (3)
-    Output: 1 channel of LOGITS (apply sigmoid to get the defect probability).
+    Output: 1 channel of logits (sigmoid gives the defect probability).
 
-    WHY skip connections here (and not in the reconstruction network): this
-    network must LOCALIZE precisely. Skips bring fine spatial detail from the
-    encoder directly to the decoder, giving sharp mask borders.
-    WHY it sees both images: a defect is "where input and reconstruction
-    disagree"; the network learns that comparison instead of us hand-picking
-    a distance (MSE, SSIM...).
+    Here we use skip connections because this network has to localize the defect
+    precisely. The skips bring the fine details from the encoder to the decoder,
+    so the mask borders are sharp.
+    It gets both images because a defect is where the input and the reconstruction
+    are different. The network learns how to compare them, we don't have to pick
+    a distance ourselves (MSE, SSIM...).
     """
     def __init__(self, in_ch=6, base=32):
         super().__init__()
@@ -119,7 +113,7 @@ class DiscriminativeUNet(nn.Module):
         self.bott = ConvBlock(8 * b, 8 * b)    #  16
         self.pool = nn.MaxPool2d(2)
         self.up = nn.Upsample(scale_factor=2, mode='bilinear', align_corners=False)
-        # Decoder blocks take [upsampled features, skip features] concatenated on channels
+        # each decoder block gets [upsampled features, skip features] stacked on the channels
         self.dec4 = ConvBlock(8 * b + 8 * b, 4 * b)   #  32
         self.dec3 = ConvBlock(4 * b + 4 * b, 2 * b)   #  64
         self.dec2 = ConvBlock(2 * b + 2 * b, b)       # 128
@@ -139,18 +133,17 @@ class DiscriminativeUNet(nn.Module):
         return self.out(d1)
 
 
-# ---------------------------------------------------------------------------
-# Model factory: one function builds either system
-# ---------------------------------------------------------------------------
+# One function to build either system
 
 def build_models(model_type, *, recon_base, bottleneck, disc_base):
-    """Return the networks of one system as an nn.ModuleDict (so .to(), .train(),
-    .state_dict() act on all of them at once).
+    """Returns the networks of one system in an nn.ModuleDict (so .to(), .train()
+    and .state_dict() work on all of them at once).
 
     'ae'    -> {'recon'}           baseline autoencoder (same architecture as the reconstruction net)
     'draem' -> {'recon', 'disc'}   DRAEM-lite
 
-    The sizes are keyword-only (the `*`): build_models('draem', recon_base=32, bottleneck=256, disc_base=32).
+    The sizes have to be given by name (because of the `*`),
+    e.g. build_models('draem', recon_base=32, bottleneck=256, disc_base=32).
     """
     nets = {'recon': ReconstructionNet(recon_base, bottleneck)}
     if model_type == 'draem':
